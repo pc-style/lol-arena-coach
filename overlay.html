@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>LoL Arena Coach Overlay</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      background-color: transparent !important;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    body {
+      /* fully transparent - no background at all */
+      background: none !important;
+      background-color: transparent !important;
+    }
+
+    #overlay-root {
+      position: absolute;
+      right: 16px;
+      bottom: 16px;
+      max-width: 380px;
+      pointer-events: none; /* Non-intrusive: clicks go through */
+      z-index: 999999;
+    }
+
+    .coach-toast {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(6, 11, 25, 0.88);
+      border: 1px solid rgba(120, 180, 255, 0.35);
+      box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6);
+      color: #e6f1ff;
+      font-size: 12px;
+      line-height: 1.5;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 160ms ease-out, transform 160ms ease-out;
+      pointer-events: none;
+    }
+
+    .coach-toast.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .coach-pill {
+      font-size: 9px;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      padding: 2px 6px;
+      border-radius: 999px;
+      border: 1px solid rgba(120, 180, 255, 0.8);
+      color: #8fc8ff;
+      background: rgba(9, 17, 31, 0.9);
+      margin-bottom: 2px;
+    }
+
+    .coach-title {
+      font-weight: 600;
+      font-size: 11px;
+      color: #c7dcff;
+      margin-bottom: 1px;
+    }
+
+    .coach-text {
+      font-size: 11px;
+      color: #e6f1ff;
+    }
+
+    .coach-time {
+      font-size: 9px;
+      color: #9db5d9;
+      margin-top: 3px;
+    }
+
+    .coach-icon {
+      width: 16px;
+      height: 16px;
+      margin-top: 1px;
+      flex-shrink: 0;
+      opacity: 0.95;
+    }
+
+    .coach-icon svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      fill: none;
+      stroke: #8fc8ff;
+      stroke-width: 1.4;
+    }
+
+    @keyframes coach-pulse {
+      0% {
+        transform: scale(1);
+        box-shadow: 0 0 0 0 rgba(143, 200, 255, 0.35);
+      }
+      60% {
+        transform: scale(1.02);
+        box-shadow: 0 0 12px 4px rgba(143, 200, 255, 0.22);
+      }
+      100% {
+        transform: scale(1);
+        box-shadow: 0 0 0 0 rgba(143, 200, 255, 0);
+      }
+    }
+
+    .coach-toast.visible {
+      animation: coach-pulse 420ms ease-out 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="overlay-root"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const POLL_INTERVAL_MS =
+        Number(window.OVERLAY_POLL_INTERVAL_MS || 1500);
+
+      const LOG_FILE_PATH =
+        window.OVERLAY_LOG_FILE ||
+        (window.process && window.process.env && window.process.env.COACH_LOG_FILE) ||
+        "coach.log";
+
+      const root = document.getElementById("overlay-root");
+      let lastSuggestionLine = "";
+
+      function formatNowHM() {
+        const d = new Date();
+        return (
+          String(d.getHours()).padStart(2, "0") +
+          ":" +
+          String(d.getMinutes()).padStart(2, "0")
+        );
+      }
+
+      function isSuggestionLine(line) {
+        // Matches: [HH:MM] [ITEMIZATION] text, [TARGET_PRIORITY], [POSITIONING]
+        return (
+          typeof line === "string" &&
+          /\[\d{2}:\d{2}\]\s*\[(ITEMIZATION|TARGET_PRIORITY|POSITIONING)\]/i.test(
+            line
+          )
+        );
+      }
+
+      function parseSuggestion(line) {
+        // Example: [12:34] [ITEMIZATION] Buy X
+        const m = line.match(
+          /\[(\d{2}:\d{2})\]\s*\[(ITEMIZATION|TARGET_PRIORITY|POSITIONING)\]\s*(.+)$/
+        );
+        if (!m) {
+          return {
+            time: formatNowHM(),
+            type: "SUGGESTION",
+            text: line.trim(),
+          };
+        }
+        return {
+          time: m[1],
+          type: m[2].toUpperCase(),
+          text: m[3].trim(),
+        };
+      }
+
+      function typeLabel(type) {
+        switch (type) {
+          case "ITEMIZATION":
+            return "Itemization";
+          case "TARGET_PRIORITY":
+            return "Target Priority";
+          case "POSITIONING":
+            return "Positioning";
+          default:
+            return "Suggestion";
+        }
+      }
+
+      function showToast(parsed) {
+        root.innerHTML = "";
+
+        const toast = document.createElement("div");
+        toast.className = "coach-toast";
+
+        const icon = document.createElement("div");
+        icon.className = "coach-icon";
+        icon.innerHTML =
+          '<svg viewBox="0 0 24 24">' +
+          '<circle cx="12" cy="12" r="9" />' +
+          '<path d="M9 11.5l2 2.2 4-4.5" />' +
+          "</svg>";
+
+        const content = document.createElement("div");
+
+        const pill = document.createElement("div");
+        pill.className = "coach-pill";
+        pill.textContent = "ARENA COACH";
+
+        const title = document.createElement("div");
+        title.className = "coach-title";
+        title.textContent = typeLabel(parsed.type);
+
+        const text = document.createElement("div");
+        text.className = "coach-text";
+        text.textContent = parsed.text;
+
+        const time = document.createElement("div");
+        time.className = "coach-time";
+        time.textContent = parsed.time;
+
+        content.appendChild(pill);
+        content.appendChild(title);
+        content.appendChild(text);
+        content.appendChild(time);
+
+        toast.appendChild(icon);
+        toast.appendChild(content);
+
+        root.appendChild(toast);
+
+        // Trigger visible animation
+        requestAnimationFrame(() => {
+          toast.classList.add("visible");
+        });
+
+        // Auto fade after 8 seconds (non-intrusive)
+        setTimeout(() => {
+          toast.classList.remove("visible");
+          setTimeout(() => {
+            if (toast.parentNode === root && !toast.classList.contains("visible")) {
+              root.removeChild(toast);
+            }
+          }, 250);
+        }, 8000);
+      }
+
+      async function pollLog() {
+        try {
+          let text = "";
+          
+          // w Electron używamy IPC do czytania pliku
+          if (window.electronAPI && window.electronAPI.readLogFile) {
+            text = await window.electronAPI.readLogFile();
+          } else {
+            // fallback dla przeglądarki (dev mode)
+            const res = await fetch(LOG_FILE_PATH + "?t=" + Date.now(), {
+              cache: "no-store",
+            });
+            if (!res.ok) {
+              return;
+            }
+            text = await res.text();
+          }
+          
+          if (!text) {
+            return;
+          }
+          
+          const lines = text.split(/\r?\n/).filter(Boolean);
+          if (lines.length === 0) {
+            return;
+          }
+
+          // Find the last suggestion line in the log
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const line = lines[i];
+            if (isSuggestionLine(line)) {
+              if (line !== lastSuggestionLine) {
+                lastSuggestionLine = line;
+                const parsed = parseSuggestion(line);
+                showToast(parsed);
+              }
+              break;
+            }
+          }
+        } catch (err) {
+          // Silent failure – overlay must never be disruptive
+          // console.error("overlay poll failed:", err);
+        }
+      }
+
+      setInterval(pollLog, POLL_INTERVAL_MS);
+      pollLog();
+    })();
+  </script>
+</body>
+</html>
